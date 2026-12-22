@@ -1,20 +1,20 @@
 /* Cálculo de rutas dentro del teléfono: nada sale del dispositivo. */
-importScripts('core.js');
+importScripts('core.js?v=2');
 const K = self.GPS49; let G, R, cls, places, start0 = [];
 const TIPO = { city: 'Ciudad', town: 'Pueblo', village: 'Pueblo', hamlet: 'Aldea', suburb: 'Barrio', neighbourhood: 'Barrio', quarter: 'Barrio', locality: 'Paraje', isolated_dwelling: 'Caserío' };
 const flat = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-const J = async f => { const r = await fetch(f); if (!r.ok) throw new Error('No se ha podido cargar ' + f); return r.json(); };
+const J = async f => { const r = await fetch(f + '?v=2'); if (!r.ok) throw new Error('No se ha podido cargar ' + f); return r.json(); };
 async function load() {
   const [d, p, b] = await Promise.all([J('roads.json'), J('places.json'), J('base.json')]), geo = d.geos.map(s => K.decodePolyline(s, 5)), nodes = new Array(d.nodes), edges = [], E = d.edges; cls = [];
   for (let i = 0; i < E.length; i += 7) { const f = E[i + 5], q = f & 8 ? [...geo[E[i + 6]]].reverse() : geo[E[i + 6]]; nodes[E[i]] ??= q[0]; nodes[E[i + 1]] ??= q[q.length - 1]; edges.push({ a: E[i], b: E[i + 1], w: E[i + 2], s: E[i + 3], n: d.names[E[i + 4]], ...(f & 1 ? { r: 1 } : {}), ...(f & 2 ? { x: 1 } : {}), ...(f & 4 ? { u: 1 } : {}), g: q }); cls.push(+d.cls[E[i + 2]]); }
   G = { version: 1, bbox: d.bbox, dataTimestamp: d.dataTimestamp, builtAt: d.builtAt, nodes, edges, bans: d.bans, only: d.only }; R = new K.OfflineRouter(G);
   R.route(d.center, d.center, { maxSpeedKmh: 45, avgSpeedKmh: 35 }); const main = new Map(); edges.forEach((e, i) => { if (cls[i] && !e.r && !e.u) main.set(e.a, nodes[e.a]); }); start0 = [...main.values()];
-  places = [...p.places.map(x => ({ n: x[0], d: x[1], k: x[2] ? 'calle' : 'lugar', at: [x[3], x[4]], big: ['city', 'town', 'village'].includes(x[1]) })).map(x => x.k === 'lugar' ? { ...x, d: TIPO[x.d] ?? '' } : x), ...p.pois.map(x => ({ n: x[0] || 'Gasolinera', d: '', k: x[1], at: [x[2], x[3]] }))].map(x => ({ ...x, f: flat(x.n) }));
+  places = [...p.places.map(x => ({ n: x[0], d: x[1], k: x[2] ? 'calle' : 'lugar', at: [x[3], x[4]], big: ['city', 'town', 'village'].includes(x[1]) })).map(x => x.k === 'lugar' ? { ...x, d: TIPO[x.d] ?? '' } : x), ...p.pois.map(x => ({ n: x[0] || 'Gasolinera', d: x[4] || '', k: x[1], at: [x[2], x[3]] }))].map(x => ({ ...x, f: flat(x.n), q: flat(x.n + ' ' + x.d + ' ' + x.k) }));
   const seen = new Set(), roads = []; edges.forEach((e, i) => { const k = E[i * 7 + 6]; if (seen.has(k)) return; seen.add(k); roads.push({ type: 'Feature', properties: { c: cls[i], n: e.n }, geometry: { type: 'LineString', coordinates: e.g } }); });
   return { name: d.name, center: d.center, bbox: d.bbox, dataTimestamp: d.dataTimestamp, base: b, roads: { type: 'FeatureCollection', features: roads }, pois: p.pois };
 }
 const near = (p, at) => { let b = Infinity; for (const x of places) if (x.k === 'lugar') { const m = K.distance(x.at, at); if (m < b) { b = m; p.name = x.n; } } return p.name; };
-function search(q, at) { const f = flat(q.trim()), words = f.split(/[\s,]+/).filter(Boolean); return places.map(x => { const full = x.f + ' ' + flat(x.d); if (!words.every(w => full.includes(w))) return null; return { x, s: (x.f === f ? 5 : x.f.startsWith(f) ? 3 : x.f.includes(' ' + f) ? 2 : 0) + (x.big ? 2.5 : x.k === 'lugar' ? 1 : 0) - Math.min(2, K.distance(at, x.at) / 15000) }; }).filter(Boolean).sort((a, b) => b.s - a.s).slice(0, 8).map(({ x }) => ({ n: x.n, d: x.d, k: x.k, at: x.at })); }
+function search(q, at) { const f = flat(q.trim()), words = f.split(/[\s,]+/).filter(Boolean); return places.map(x => { if (!words.every(w => x.q.includes(w))) return null; return { x, s: (x.f === f ? 5 : x.f.startsWith(f) ? 3 : x.f.includes(' ' + f) ? 2 : 0) + (x.big ? 2.5 : x.k === 'lugar' ? 1 : 0) - Math.min(2, K.distance(at, x.at) / 15000) }; }).filter(Boolean).sort((a, b) => b.s - a.s).slice(0, 8).map(({ x }) => ({ n: x.n, d: x.d, k: x.k, at: x.at })); }
 const dress = (r, prof, extra) => ({ ...r, ...extra, steps: r.maneuvers.map(m => ({ t: K.instruction(m, 'es'), m: m.distanceM, k: m.kind, at: r.geometry[m.index] })) });
 /** Parte repetida del recorrido, en tramos de 40 m. */
 const repeated = g => { const seen = new Map(); let rep = 0, tot = 0; for (let i = 1; i < g.length; i++) { const m = K.distance(g[i - 1], g[i]), k = [g[i - 1], g[i]].map(p => p[0].toFixed(5) + p[1].toFixed(5)).sort().join('|'); tot += m; if (seen.has(k)) rep += m; seen.set(k, 1); } return rep / (tot || 1); };
